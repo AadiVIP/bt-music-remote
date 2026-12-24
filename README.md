@@ -47,7 +47,7 @@ Turn an old Android tablet into a full-screen Bluetooth media controller for you
 ## Setup
 
 1. Pair the phone and tablet once in Bluetooth settings.
-2. Install the APK on both devices (debug or release from [Releases](../../releases)).
+2. Install the APK on both devices (debug or release from [Releases](https://github.com/AadiVIP/bt-music-remote/releases)).
 3. **Phone:** grant Notification access when prompted, pick **Host Mode**, tap **Start Host Server**.
 4. **Tablet:** pick **Controller Mode**, select the paired phone from the device picker. Rotate to landscape for the kiosk layout.
 5. Allow the tablet (Android 9+) to use the HID channel when the controller connects.

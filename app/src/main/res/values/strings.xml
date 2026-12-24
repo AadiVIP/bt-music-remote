@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BT Music Remote</string>
+    <string name="notification_listener_label">BT Music Remote Media Bridge</string>
+
+    <!-- Foreground service notification -->
+    <string name="host_channel_name">Host Server</string>
+    <string name="host_channel_description">Keeps the Bluetooth music host running while the screen is off</string>
+    <string name="host_notification_title">BT Music Remote Host</string>
+    <string name="host_notification_text">Ready for controller connections</string>
+    <string name="stop_host">Stop</string>
+
+    <!-- Mode selector -->
+    <string name="mode_select_title">BT Music Remote</string>
+    <string name="mode_select_subtitle">Control music playing on your phone from a tablet over Bluetooth.</string>
+    <string name="mode_host">Host (Phone)</string>
+    <string name="mode_controller">Controller (Tablet)</string>
+    <string name="mode_footer">Pair the two devices in Bluetooth settings first.</string>
+
+    <!-- Host screen -->
+    <string name="host_title">Host Mode</string>
+    <string name="host_switch_mode">Switch Mode</string>
+    <string name="notification_access_granted">Notification access: Granted</string>
+    <string name="notification_access_denied">Notification access: Not granted</string>
+    <string name="open_notification_access">Open Notification Access Settings</string>
+    <string name="start_host_server">Start Host Server</string>
+    <string name="stop_host_server">Stop Host Server</string>
+    <string name="host_status_stopped">Server stopped</string>
+    <string name="host_status_waiting">Waiting for controller…</string>
+    <string name="host_status_connected">Connected: %1$s</string>
+    <string name="host_no_track">No media playing</string>
+    <string name="host_no_track_hint">Grant notification access and start playing music on the phone.</string>
+    <string name="host_meta_playing">Playing · %1$s / %2$s · Vol %3$d/%4$d</string>
+    <string name="host_meta_paused">Paused · %1$s / %2$s · Vol %3$d/%4$d</string>
+    <string name="unknown_artist">Unknown artist</string>
+    <string name="unknown_device">Unknown device</string>
+
+    <!-- Controller screen -->
+    <string name="album_art_desc">Album art</string>
+    <string name="nothing_playing">Nothing playing</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_connecting">Connecting…</string>
+    <string name="status_connected">Connected · %1$s</string>
+    <string name="cd_play">Play</string>
+    <string name="cd_pause">Pause</string>
+    <string name="cd_prev">Previous track</string>
+    <string name="cd_next">Next track</string>
+    <string name="cd_volume_down">Volume down</string>
+    <string name="cd_volume_up">Volume up</string>
+    <string name="cd_pick_device">Choose host device</string>
+    <string name="cd_switch_mode">Switch mode</string>
+    <string name="device_picker_title">Choose host device</string>
+    <string name="device_picker_empty">No paired devices. Pair the phone in Bluetooth settings first.</string>
+    <string name="bluetooth_unavailable">Bluetooth is unavailable or turned off</string>
+    <string name="permission_required">Bluetooth and notification permissions are required</string>
+    <string name="volume_format">%1$d / %2$d</string>
+    <string name="time_zero">00:00</string>
+</resources>

@@ -1,0 +1,20 @@
+# Gradle / Android build output
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.cxx/
+.externalNativeBuild/
+
+# Signing secrets (kept locally only)
+keystore.properties
+keystore/
+*.jks
+*.keystore
+
+# Local test artifacts (curated screenshots live in docs/screenshots)
+test_artifacts/

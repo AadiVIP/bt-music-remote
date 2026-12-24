@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="accent">#FF5CC8FF</color>
+    <color name="surface">#FF121212</color>
+    <color name="surface_raised">#FF1E1E1E</color>
+    <color name="text_secondary">#B3FFFFFF</color>
+    <color name="text_tertiary">#80FFFFFF</color>
+    <color name="pill_background">#99000000</color>
+    <color name="launcher_background">#FF121212</color>
+    <color name="gradient_default">#FF1A1A1A</color>
+</resources>

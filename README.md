@@ -1,113 +1,107 @@
 # BT Music Remote
 
-Turn an old Android tablet into a full-screen Bluetooth media controller for your phone's music playback — no Wi-Fi, no cloud, no accounts, just Bluetooth Classic RFCOMM (+ a tiny HID Consumer Control channel for volume).
+Turn an old Android tablet into a full-screen Bluetooth media controller for your phone — no Wi-Fi, no cloud, no accounts.
 
-| Tablet controller (landscape) | Next / previous track | Phone host |
-| --- | --- | --- |
-| ![Tablet landscape](docs/screenshots/tablet-landscape.png) | ![Next track](docs/screenshots/tablet-next-track.png) | ![Phone host](docs/screenshots/phone-host.png) |
+[![Release](https://img.shields.io/github/v/release/AadiVIP/bt-music-remote?style=flat-square)](https://github.com/AadiVIP/bt-music-remote/releases)
+[![CI](https://github.com/AadiVIP/bt-music-remote/actions/workflows/android.yml/badge.svg)](https://github.com/AadiVIP/bt-music-remote/actions/workflows/android.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![API 24+](https://img.shields.io/badge/API-24%2B-brightgreen.svg)](https://developer.android.com/)
+[![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF.svg?logo=kotlin&logoColor=white)](#)
+
+## Screenshots
+
+![BT Music Remote controller in landscape](docs/screenshots/controller-landscape.png)
+
+| Controller (portrait) | Host (phone) |
+| --- | --- |
+| ![Controller portrait](docs/screenshots/controller-portrait.png) | ![Host phone](docs/screenshots/host-phone.png) |
 
 ## Features
 
-- **Two modes in one APK**
-  - **Host (phone):** reads the active media session (title, artist, album art, position, duration, play state, music volume) via `NotificationListenerService` and serves it over Bluetooth Classic RFCOMM.
-  - **Controller (tablet):** connects to the paired phone, renders a full-screen kiosk UI with play/pause, next/prev, seek slider, live position ticker, volume, and synced album art with a palette-matched full-bleed gradient background.
-- **Album art**: host encodes 512×512 JPEG (quality 90) and sends it only on track change; the controller recolors the whole background from the artwork with AndroidX Palette.
-- **Live volume sync**: a `ContentObserver` on system volume settings + a 300 ms fallback poll keep the controller's volume readout in sync with phone hardware volume keys (measured ~0.3–0.4 s end-to-end).
-- **Volume control from the tablet**: sends standard Consumer Control HID Volume Increment/Decrement reports (`BluetoothHidDevice`, Android 9+), which the phone's input stack handles like a headset volume key. On devices where HID isn't available/connected, the controller falls back to the RFCOMM `VOL_UP` / `VOL_DOWN` commands.
-- **Auto-reconnect**: controller retries the RFCOMM connection every 3 s and recovers the session automatically.
-- **Immersive full-screen controller** with landscape support, moving marquee title, and Material 3 styling.
+- **Bluetooth Classic RFCOMM + HID Consumer Control** — media metadata and transport commands travel over an RFCOMM socket; volume uses standard HID Volume Increment/Decrement reports so it works even on OEM ROMs that block third-party `AudioManager` volume calls.
+- **Rich now-playing screen** — 512×512 album art plus an animated Material Palette full-bleed glow recolors the whole controller background per track.
+- **Low-RAM kiosk UI** — plain XML layouts + ViewBinding, no Compose runtime; immersive full-screen in portrait and landscape.
+- **Tiny footprint** — ~1.5 MB R8-minified and resource-shrunk release APK (~7 MB debug).
+- **Automatic reconnect** — the controller retries every 3 s and recovers the session in ~1 s; live phone volume changes sync to the controller in ~0.3–0.4 s.
+- **Zero Wi-Fi / internet required** — the app requests no network permission at all.
 
-## How it works
+## Installation & Setup
 
-```
- Phone (Host)                                    Tablet (Controller)
- ┌──────────────────────────┐                    ┌───────────────────────────┐
- │ NotificationListenerSvc  │  RFCOMM (SPP UUID) │ BluetoothClientManager    │
- │  └─ MediaController      │ ─── TrackState ──▶ │  └─ StateFlow<TrackState> │
- │ BluetoothHostServer      │ ◀── RemoteCommand ─│ MainActivity (kiosk UI)   │
- │ HostForegroundService    │                    │ BluetoothHidVolumeClient  │
- └──────────────────────────┘                    │  └─ HID volume reports    │
-               ▲                                 └─────────────┬─────────────┘
-               │  MediaSession + audio volume                  │ Bluetooth HID (Consumer Control)
-       Music apps on phone                             Phone input stack → system volume
-```
+1. Download the latest APK from [Releases](https://github.com/AadiVIP/bt-music-remote/releases) (`bt-music-remote-*-release.apk` recommended) and install the **same APK on both the phone and the tablet**.
+2. Pair the phone and tablet once in Android Bluetooth settings.
+3. **Phone:** open BT Music Remote → **Host (Phone)**.
+   - On Android 13+, if Notification Access is greyed out, go to *App Info → ⋮ → Allow restricted settings*, then enable **Notification access** for BT Music Remote.
+   - Set the app's battery usage to **Unrestricted** so the host foreground service keeps running.
+   - Tap **Start Host Server**.
+4. **Tablet:** open BT Music Remote → **Controller (Tablet)** → pick the paired phone. Landscape is recommended for the kiosk layout.
+5. Grant the nearby-devices/notification permissions when prompted, and accept the HID connection request on the phone if shown (Android 9+ tablet).
+6. Optional: on the phone's Host Mode screen, **Wake screen for remote volume** (default ON on vivo) lets the tablet briefly wake the phone to apply a volume press while the phone screen is off.
 
-- **Transport:** Classic Bluetooth RFCOMM socket using the well-known SPP UUID (`00001101-0000-1000-8000-00805F9B34FB`) with a custom JSON line protocol (`app/src/main/java/com/nhg/btmusic/protocol/BluetoothProtocol.kt`).
-- **Commands:** `PLAY_PAUSE`, `NEXT`, `PREV`, `SEEK`, `VOL_UP`, `VOL_DOWN`, `SYNC`.
-- **Volume bypass (why HID?):** On some OEM ROMs (notably vivo Android 15) a vendor *PlaybackVolumePolicy* in the audio service silently drops `setStreamVolume` / `adjustStreamVolume` / `adjustSuggestedStreamVolume` calls from any non-whitelisted package. The controller's HID Volume Increment/Decrement reports are processed by the system input stack as if they came from a Bluetooth headset, so volume up/down still works from the tablet.
+**Troubleshooting:** if tablet volume buttons do nothing, make sure the phone screen is on or the wake switch is enabled; if HID never connects after upgrading from an older build, unpair and re-pair the devices once to refresh the Bluetooth SDP cache.
 
-## Permissions
+## Architecture & Wire Protocol
 
-- `BLUETOOTH_CONNECT` (Android 12+), `BLUETOOTH` / `BLUETOOTH_ADMIN` (≤ Android 11)
-- `POST_NOTIFICATIONS` (Android 13+)
-- `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_CONNECTED_DEVICE` (host server notification)
-- `MODIFY_AUDIO_SETTINGS` (fallback RFCOMM volume commands)
-- **Notification access** (special access, enabled from the Host screen) — required for media session metadata on the host.
+| Component | Role |
+| --- | --- |
+| `MainActivity` | Mode selector, Host screen (status, wake switch, current track), Controller kiosk UI (album art, palette gradient, seek slider, ticker) |
+| `host/HostForegroundService` | Keeps the host RFCOMM server alive with a foreground notification |
+| `host/BluetoothHostServer` | RFCOMM server: pushes `STATE` packets, dispatches incoming `CMD` packets |
+| `host/MediaBridgeListenerService` | Notification-listener media bridge: MediaSession metadata/playback/art (512×512 JPEG q90), volume sync (`ContentObserver` + 300 ms poll), screen-on state, wake lock for HID volume |
+| `client/BluetoothClientManager` | RFCOMM client with 3 s reconnect loop and `StateFlow<TrackState>` |
+| `client/BluetoothHidVolumeClient` | `BluetoothHidDevice` HID Device (Consumer Control, Report ID 1) for tablet → phone volume |
+| `protocol/BluetoothProtocol` | Packet models, JSON codec, commands, UUID |
 
-## Setup
+- **Transport:** Bluetooth Classic RFCOMM (SPP) using UUID `8ce255c0-200a-11e0-ac64-0800200c9a66`, service name `BTMusicRemote`.
+- **Framing:** one UTF-8 JSON object per line (`\n` terminated), either a `STATE` packet (host → controller) or a `CMD` packet (controller → host).
 
-1. Pair the phone and tablet once in Bluetooth settings.
-2. Install the APK on both devices (debug or release from [Releases](https://github.com/AadiVIP/bt-music-remote/releases)).
-3. **Phone:** grant Notification access when prompted, pick **Host Mode**, tap **Start Host Server**.
-4. **Tablet:** pick **Controller Mode**, select the paired phone from the device picker. Rotate to landscape for the kiosk layout.
-5. Allow the tablet (Android 9+) to use the HID channel when the controller connects.
-
-## Build
-
-Requirements: JDK 17, Android SDK (compileSdk 36, build-tools 36.0.0), Android Studio or Gradle wrapper.
-
-```powershell
-# Debug
-.\gradlew.bat assembleDebug
-# Release (R8 minified + resource shrinking; uses keystore.properties if present)
-.\gradlew.bat assembleRelease
-# Unit tests
-.\gradlew.bat testDebugUnitTest
+```json
+{"type":"STATE","title":"Hot n Cold","artist":"Katy Perry","isPlaying":true,"positionMs":60000,"durationMs":220000,"volume":14,"maxVolume":15,"screenOn":true,"artBase64":"<base64 JPEG sent only on track change>"}
+{"type":"CMD","cmd":"SEEK","pos":60000}
 ```
 
-APK outputs:
-- Debug: `app/build/outputs/apk/debug/app-debug.apk`
-- Release: `app/build/outputs/apk/release/app-release.apk`
+- `artBase64` is omitted when the cover has not changed since the last packet (the controller keeps its current art); an empty string clears it. `screenOn` defaults to `true` when absent for backward compatibility.
 
-### Release signing
+| Command | `pos` | Meaning |
+| --- | --- | --- |
+| `PLAY_PAUSE` | – | Toggle play/pause on the active media session |
+| `NEXT` | – | `skipToNext()` |
+| `PREV` | – | `skipToPrevious()` |
+| `SEEK` | ms | `seekTo(pos)` |
+| `VOL_UP` / `VOL_DOWN` | – | RFCOMM fallback: `adjustStreamVolume(STREAM_MUSIC, …)` |
+| `SYNC` | – | Request a fresh `STATE` snapshot |
+| `WAKE_SCREEN` | – | Briefly wake the phone screen so an incoming HID volume report is applied |
 
-Create `keystore.properties` in the repo root (ignored by git) and a keystore:
+## OEM Notes (Vivo / OriginOS / FuntouchOS)
 
-```properties
-storeFile=keystore/release.jks
-storePassword=…
-keyAlias=btmusic
-keyPassword=…
+- Vivo's `PlaybackVolumePolicy` (in `com.vivo.vivoaudiopolicy`) silently ignores `setStreamVolume`, `adjustStreamVolume`, `adjustSuggestedStreamVolume` and similar volume calls from non-whitelisted third-party packages, even with `MODIFY_AUDIO_SETTINGS`.
+- **Automatic Bluetooth HID volume bypass:** the tablet registers a Consumer Control HID Device (Report ID 1: bit 0 = Volume Increment `0x01`, bit 1 = Volume Decrement `0x02`, released with `0x00` after 40 ms). Android routes these reports through the phone's input stack like a headset volume key, so the system applies them. No user action is needed beyond the initial pairing/HID connection; if HID is unavailable the controller falls back to RFCOMM `VOL_UP`/`VOL_DOWN`.
+- **Screen-off volume:** vivo drops HID volume reports while the phone is asleep. With **Wake screen for remote volume** enabled (default ON for `Build.MANUFACTURER == vivo`), the controller sees `screenOn=false` in the last `STATE` packet, sends `WAKE_SCREEN`, waits 200 ms, then fires the HID report. The host acquires a 1.5 s `SCREEN_DIM_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP` wake lock (tag `BTMusicRemote:HidVolWake`, `WAKE_LOCK` permission), which briefly wakes the display so the volume step applies. Play/pause, next/previous and seek over RFCOMM already work with the screen off without waking the phone.
+
+## Building from Source
+
+Requirements: JDK 17 or newer (CI uses Temurin 21), Android SDK Platform 36, Build-Tools 36.0.0, Gradle wrapper 9.6.0 / AGP 9.5.3 (built-in Kotlin). The Android SDK location is read from `ANDROID_HOME` or `local.properties`.
+
+```bash
+# Unit tests + debug APK
+./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+# Minified, resource-shrunk release APK (R8 strips Log.v/d/i)
+./gradlew assembleRelease --no-daemon
 ```
 
-Without `keystore.properties`, release builds fall back to debug signing so the build still works on a fresh clone.
+On Windows use `gradlew.bat` instead of `./gradlew`. Release outputs land in `app/build/outputs/apk/release/app-release.apk`; debug in `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Device notes & known limitations
+**Release signing (optional):** create a git-ignored `keystore.properties` in the repo root with `storeFile`, `storePassword`, `keyAlias`, `keyPassword`. Without it, `assembleRelease` falls back to debug signing so the build still works on a fresh clone.
 
-- **vivo phones (tested on vivo V2202, Android 15):** third-party `AudioManager` volume APIs are blocked by `com.vivo.vivoaudiopolicy` (including hidden APIs and `MediaController.adjustVolume`). The tablet's HID volume buttons work around this and were verified on the test device (stream volume 1→2→1). The RFCOMM fallback `VOL_UP`/`VOL_DOWN` commands remain available for other devices.
-- **HID support:** requires Android 9+ on the tablet and a phone that exposes the Bluetooth HID Host profile. If the phone rejects the HID connection after the tablet previously had a stale SDP cache, unpair/re-pair once.
-- **Phone asleep (vivo):** with the phone screen off, RFCOMM transport controls (play/pause, next/prev, seek) still work, but vivo drops HID volume reports until the screen is woken; volume buttons work again immediately after wake.
-- **Notification access** is mandatory for media metadata; if revoked, the host screen reports it and the controller shows "Nothing playing".
-- **Previous button** calls `MediaTransportControls.skipToPrevious()`. Some players (e.g., Musicolet) restart the current track instead of jumping to the previous track depending on playback position and player settings.
-- **Album art** is only pushed on track change; the controller caches the last art.
-
-## Project structure
-
-```
+```text
 app/src/main/java/com/nhg/btmusic/
-├── MainActivity.kt                 # Mode selector, host screen, controller UI, palette gradient
-├── client/
-│   ├── BluetoothClientManager.kt   # RFCOMM client + reconnect loop
-│   └── BluetoothHidVolumeClient.kt # HID Consumer Control volume sender (API 28+)
-├── host/
-│   ├── BluetoothHostServer.kt      # RFCOMM server + state/command dispatch
-│   ├── HostForegroundService.kt    # Keeps host alive in background
-│   └── MediaBridgeListenerService.kt # MediaSession bridge, art encoding, volume polling
-└── protocol/
-    └── BluetoothProtocol.kt        # TrackState / RemoteCommand JSON protocol
-app/src/test/.../BluetoothProtocolTest.kt  # 7 protocol unit tests
+├── MainActivity.kt                 # Modes, Host UI, Controller kiosk UI, palette gradient
+├── client/                         # RFCOMM client + HID volume sender
+├── host/                           # RFCOMM server, foreground service, media bridge
+└── protocol/                       # Wire protocol models + JSON codec
+app/src/test/.../BluetoothProtocolTest.kt   # Unit tests for STATE/CMD serialization
 ```
 
-## Roadmap / TODO
+## License
 
-See [TODO.md](TODO.md). Release notes live in GitHub Releases.
+[MIT](LICENSE) © 2026 Aadi Shekhar

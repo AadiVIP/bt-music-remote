@@ -20,11 +20,14 @@ class BluetoothProtocolTest {
             durationMs = 210000L,
             volume = 8,
             maxVolume = 15,
-            artBase64 = "/9j/4AAQSkZJRgABAQ=="
+            artBase64 = "/9j/4AAQSkZJRgABAQ==",
+            screenOn = false
         )
         val json = original.toJson(includeArt = true)
         assertEquals("STATE", json.getString("type"))
         assertTrue(json.has("artBase64"))
+        assertTrue(json.has("screenOn"))
+        assertFalse(json.getBoolean("screenOn"))
 
         // Wire framing relies on readLine(): the serialized packet must be a single line.
         val line = json.toString()
@@ -83,6 +86,29 @@ class BluetoothProtocolTest {
         assertEquals(0, parsed.volume)
         assertEquals(15, parsed.maxVolume)
         assertNull(parsed.artBase64)
+        assertTrue(parsed.screenOn)
+    }
+
+    @Test
+    fun screenOnDefaultsToTrueWhenOmittedButPreservesFalse() {
+        val legacy = parseState(
+            JSONObject("""{"type":"STATE","title":"T","artist":"A","volume":5,"maxVolume":15}""")
+        )
+        assertNotNull(legacy)
+        assertTrue(legacy!!.screenOn)
+
+        val explicitTrue = parseState(
+            JSONObject("""{"type":"STATE","title":"T","screenOn":true}""")
+        )
+        assertTrue(explicitTrue!!.screenOn)
+
+        val screenOff = TrackState(title = "T", artist = "A", screenOn = false)
+        val decoded = parseState(JSONObject(screenOff.toJson(includeArt = false).toString()))
+        assertNotNull(decoded)
+        assertFalse(decoded!!.screenOn)
+
+        // screenOn travels with art-less state updates too.
+        assertTrue(screenOff.toJson(includeArt = false).has("screenOn"))
     }
 
     @Test
@@ -94,7 +120,8 @@ class BluetoothProtocolTest {
             RemoteCommand(BluetoothProtocol.CMD_SEEK, 98765L),
             RemoteCommand(BluetoothProtocol.CMD_VOL_UP),
             RemoteCommand(BluetoothProtocol.CMD_VOL_DOWN),
-            RemoteCommand(BluetoothProtocol.CMD_SYNC)
+            RemoteCommand(BluetoothProtocol.CMD_SYNC),
+            RemoteCommand(BluetoothProtocol.CMD_WAKE_SCREEN)
         )
         for (command in commands) {
             val json = command.toJson()
@@ -116,6 +143,7 @@ class BluetoothProtocolTest {
         assertEquals("VOL_UP", BluetoothProtocol.CMD_VOL_UP)
         assertEquals("VOL_DOWN", BluetoothProtocol.CMD_VOL_DOWN)
         assertEquals("SYNC", BluetoothProtocol.CMD_SYNC)
+        assertEquals("WAKE_SCREEN", BluetoothProtocol.CMD_WAKE_SCREEN)
         assertEquals("BTMusicRemote", BluetoothProtocol.SERVICE_NAME)
         assertEquals("8ce255c0-200a-11e0-ac64-0800200c9a66", BluetoothProtocol.APP_UUID)
     }

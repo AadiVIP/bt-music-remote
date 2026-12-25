@@ -21,6 +21,7 @@ object BluetoothProtocol {
     const val CMD_VOL_UP = "VOL_UP"
     const val CMD_VOL_DOWN = "VOL_DOWN"
     const val CMD_SYNC = "SYNC"
+    const val CMD_WAKE_SCREEN = "WAKE_SCREEN"
 }
 
 data class TrackState(
@@ -31,7 +32,8 @@ data class TrackState(
     val durationMs: Long = 0L,
     val volume: Int = 0,
     val maxVolume: Int = 15,
-    val artBase64: String? = null
+    val artBase64: String? = null,
+    val screenOn: Boolean = true
 )
 
 data class RemoteCommand(
@@ -49,6 +51,7 @@ fun TrackState.toJson(includeArt: Boolean = true): JSONObject {
     json.put("durationMs", durationMs)
     json.put("volume", volume)
     json.put("maxVolume", maxVolume)
+    json.put("screenOn", screenOn)
     if (includeArt) {
         json.put("artBase64", artBase64 ?: "")
     }
@@ -78,7 +81,8 @@ fun parseState(json: JSONObject): TrackState? {
         durationMs = json.optLong("durationMs", 0L),
         volume = json.optInt("volume", 0),
         maxVolume = json.optInt("maxVolume", 15),
-        artBase64 = art
+        artBase64 = art,
+        screenOn = json.optBoolean("screenOn", true)
     )
 }
 

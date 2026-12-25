@@ -158,6 +158,15 @@
                 android:textColor="@color/accent"
                 android:textSize="15sp" />
 
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/wake_for_hid_volume_switch"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/wake_for_hid_volume"
+                android:textColor="@color/text_secondary"
+                android:textSize="14sp" />
+
             <TextView
                 android:id="@+id/hostTrackTitle"
                 android:layout_width="match_parent"

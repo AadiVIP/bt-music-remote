@@ -28,6 +28,7 @@
     <string name="host_status_stopped">Server stopped</string>
     <string name="host_status_waiting">Waiting for controller…</string>
     <string name="host_status_connected">Connected: %1$s</string>
+    <string name="wake_for_hid_volume">Wake screen for remote volume</string>
     <string name="host_no_track">No media playing</string>
     <string name="host_no_track_hint">Grant notification access and start playing music on the phone.</string>
     <string name="host_meta_playing">Playing · %1$s / %2$s · Vol %3$d/%4$d</string>

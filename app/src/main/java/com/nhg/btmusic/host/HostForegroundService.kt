@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -22,6 +23,7 @@ import com.nhg.btmusic.R
 class HostForegroundService : Service() {
 
     companion object {
+        private const val TAG = "HostForegroundService"
         const val ACTION_START = "com.nhg.btmusic.action.START_HOST"
         const val ACTION_STOP = "com.nhg.btmusic.action.STOP_HOST"
 
@@ -50,9 +52,13 @@ class HostForegroundService : Service() {
                 START_NOT_STICKY
             }
             ACTION_START, null -> {
-                startInForeground()
-                BluetoothHostServer.start(applicationContext)
-                START_STICKY
+                if (startInForeground()) {
+                    BluetoothHostServer.start(applicationContext)
+                    START_STICKY
+                } else {
+                    stopSelf()
+                    START_NOT_STICKY
+                }
             }
             else -> START_NOT_STICKY
         }
@@ -63,19 +69,27 @@ class HostForegroundService : Service() {
         super.onDestroy()
     }
 
-    private fun startInForeground() {
-        createChannel()
-        val notification = buildNotification()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+    private fun startInForeground(): Boolean {
+        return try {
+            createChannel()
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Unable to start host foreground service", e)
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to start host foreground service", e)
+            false
         }
     }
 

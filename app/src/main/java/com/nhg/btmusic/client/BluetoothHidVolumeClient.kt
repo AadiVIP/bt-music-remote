@@ -12,7 +12,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
+import com.nhg.btmusic.BuildConfig
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Sends Consumer Control HID reports (Volume Increment / Decrement) to the
@@ -137,7 +139,13 @@ class BluetoothHidVolumeClient(private val context: Context) {
         } catch (e: Exception) {
             null
         }
-        if (adapter == null || !adapter.isEnabled) {
+        val enabled = try {
+            adapter?.isEnabled == true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Bluetooth permission missing", e)
+            false
+        }
+        if (adapter == null || !enabled) {
             Log.w(TAG, "Bluetooth adapter unavailable")
             return
         }
@@ -178,21 +186,29 @@ class BluetoothHidVolumeClient(private val context: Context) {
     fun sendVolumeDown(): Boolean = sendVolume(USAGE_VOLUME_DECREMENT, "VOL_DOWN")
 
     private fun sendVolume(usageBit: Byte, label: String): Boolean {
+        if (executor.isShutdown) return false
         val hid = hidDevice ?: return false
         val device = connectedDevice ?: return false
         val reportDown = byteArrayOf(usageBit)
         val reportUp = byteArrayOf(0x00)
-        executor.execute {
-            try {
-                val sent = hid.sendReport(device, REPORT_ID, reportDown)
-                Thread.sleep(40L)
-                val released = hid.sendReport(device, REPORT_ID, reportUp)
-                Log.i(TAG, "$label HID report sent=$sent released=$released to ${device.address}")
-            } catch (e: Exception) {
-                Log.w(TAG, "$label HID sendReport failed", e)
+        return try {
+            executor.execute {
+                try {
+                    val sent = hid.sendReport(device, REPORT_ID, reportDown)
+                    Thread.sleep(40L)
+                    val released = hid.sendReport(device, REPORT_ID, reportUp)
+                    if (BuildConfig.DEBUG) {
+                        Log.d(TAG, "$label HID report sent=$sent released=$released to ${device.address}")
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "$label HID sendReport failed", e)
+                }
             }
+            true
+        } catch (e: RejectedExecutionException) {
+            Log.w(TAG, "$label HID sender is released")
+            false
         }
-        return true
     }
 
     fun isConnected(): Boolean = connectedDevice != null

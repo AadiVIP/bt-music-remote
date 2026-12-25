@@ -3,6 +3,7 @@ package com.nhg.btmusic.client
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import android.util.Log
+import com.nhg.btmusic.BuildConfig
 import com.nhg.btmusic.protocol.BluetoothProtocol
 import com.nhg.btmusic.protocol.RemoteCommand
 import com.nhg.btmusic.protocol.TrackState
@@ -95,7 +96,7 @@ object BluetoothClientManager {
     /** Sends a command line; safe to call from the main thread. */
     fun sendCommand(cmd: String, pos: Long = 0L) {
         val line = RemoteCommand(cmd, pos).toJson().toString()
-        Log.d(TAG, "sendCommand: $line")
+        if (BuildConfig.DEBUG) Log.d(TAG, "sendCommand: $line")
         scope.launch {
             sendMutex.withLock {
                 val sock = socket ?: run {

@@ -58,8 +58,10 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "bt_music_prefs"
         private const val KEY_MODE = "last_mode"
         private const val KEY_LAST_MAC = "last_device_mac"
+        private const val KEY_WAKE_FOR_HID_VOLUME = "wake_for_hid_volume"
         private const val MODE_HOST = "HOST"
         private const val MODE_CONTROLLER = "CONTROLLER"
+        private const val WAKE_THEN_HID_DELAY_MS = 200L
         private val DEFAULT_TOP_COLOR = Color.parseColor("#1A1A1A")
     }
 
@@ -209,20 +211,8 @@ class MainActivity : AppCompatActivity() {
         nextButton.setOnClickListener {
             BluetoothClientManager.sendCommand(BluetoothProtocol.CMD_NEXT)
         }
-        volumeDownButton.setOnClickListener {
-            if (hidVolumeClient?.sendVolumeDown() == true) {
-                Log.i(TAG, "VOL_DOWN sent via HID")
-            } else {
-                BluetoothClientManager.sendCommand(BluetoothProtocol.CMD_VOL_DOWN)
-            }
-        }
-        volumeUpButton.setOnClickListener {
-            if (hidVolumeClient?.sendVolumeUp() == true) {
-                Log.i(TAG, "VOL_UP sent via HID")
-            } else {
-                BluetoothClientManager.sendCommand(BluetoothProtocol.CMD_VOL_UP)
-            }
-        }
+        volumeDownButton.setOnClickListener { handleControllerVolume(up = false) }
+        volumeUpButton.setOnClickListener { handleControllerVolume(up = true) }
     }
 
     private fun observeState() {
@@ -459,6 +449,46 @@ class MainActivity : AppCompatActivity() {
         hidVolumeClient = null
     }
 
+    /**
+     * Tablet volume buttons: prefer the HID Consumer Control channel (handled by the
+     * phone's input stack, so it bypasses OEM AudioManager volume restrictions).
+     * When the phone screen is off, ask the host to briefly wake it first, then send
+     * the HID report. Falls back to RFCOMM VOL_UP/VOL_DOWN if HID is not connected.
+     */
+    private fun handleControllerVolume(up: Boolean) {
+        val hid = hidVolumeClient
+        if (hid != null && hid.isConnected()) {
+            if (currentTrack?.screenOn == false) {
+                BluetoothClientManager.sendCommand(BluetoothProtocol.CMD_WAKE_SCREEN)
+                lifecycleScope.launch {
+                    delay(WAKE_THEN_HID_DELAY_MS)
+                    sendHidVolumeWithFallback(up)
+                }
+            } else {
+                sendHidVolumeWithFallback(up)
+            }
+        } else {
+            BluetoothClientManager.sendCommand(
+                if (up) BluetoothProtocol.CMD_VOL_UP else BluetoothProtocol.CMD_VOL_DOWN
+            )
+        }
+    }
+
+    private fun sendHidVolumeWithFallback(up: Boolean) {
+        val sent = if (up) {
+            hidVolumeClient?.sendVolumeUp() == true
+        } else {
+            hidVolumeClient?.sendVolumeDown() == true
+        }
+        if (sent) {
+            if (BuildConfig.DEBUG) Log.d(TAG, if (up) "VOL_UP sent via HID" else "VOL_DOWN sent via HID")
+        } else {
+            BluetoothClientManager.sendCommand(
+                if (up) BluetoothProtocol.CMD_VOL_UP else BluetoothProtocol.CMD_VOL_DOWN
+            )
+        }
+    }
+
     // ---------------------------------------------------------------------
     // Host screen
     // ---------------------------------------------------------------------
@@ -478,8 +508,23 @@ class MainActivity : AppCompatActivity() {
         binding.notificationStatusText.setTextColor(
             ContextCompat.getColor(this, if (granted) R.color.accent else R.color.text_secondary)
         )
+        setupWakeForHidVolumeSwitch()
         renderHostStatus(BluetoothHostServer.status.value)
         renderHostTrack(BluetoothHostServer.trackState.value)
+    }
+
+    private fun isWakeForHidVolumeEnabled(): Boolean {
+        val defaultValue = Build.MANUFACTURER.equals("vivo", ignoreCase = true)
+        return prefs.getBoolean(KEY_WAKE_FOR_HID_VOLUME, defaultValue)
+    }
+
+    private fun setupWakeForHidVolumeSwitch() {
+        val switch = binding.wakeForHidVolumeSwitch
+        switch.setOnCheckedChangeListener(null)
+        switch.isChecked = isWakeForHidVolumeEnabled()
+        switch.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean(KEY_WAKE_FOR_HID_VOLUME, checked).apply()
+        }
     }
 
     private fun toggleHostServer() {
@@ -550,7 +595,9 @@ class MainActivity : AppCompatActivity() {
         currentTrack = state
         basePositionMs = state.positionMs.coerceAtLeast(0L)
         basePositionSetAt = SystemClock.elapsedRealtime()
-        Log.d(TAG, "applyTrackState vol=${state.volume}/${state.maxVolume} playing=${state.isPlaying}")
+        if (BuildConfig.DEBUG) {
+            Log.d(TAG, "applyTrackState vol=${state.volume}/${state.maxVolume} playing=${state.isPlaying} screenOn=${state.screenOn}")
+        }
 
         updateTrackTexts(state)
 

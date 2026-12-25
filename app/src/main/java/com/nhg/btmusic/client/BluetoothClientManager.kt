@@ -4,9 +4,11 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import android.util.Log
 import com.nhg.btmusic.BuildConfig
+import com.nhg.btmusic.protocol.ArtPacket
 import com.nhg.btmusic.protocol.BluetoothProtocol
 import com.nhg.btmusic.protocol.RemoteCommand
 import com.nhg.btmusic.protocol.TrackState
+import com.nhg.btmusic.protocol.parseArt
 import com.nhg.btmusic.protocol.parseState
 import com.nhg.btmusic.protocol.toJson
 import kotlinx.coroutines.CancellationException
@@ -56,6 +58,9 @@ object BluetoothClientManager {
     private val _trackState = MutableStateFlow<TrackState?>(null)
     val trackState: StateFlow<TrackState?> = _trackState.asStateFlow()
 
+    private val _artPacket = MutableStateFlow<ArtPacket?>(null)
+    val artPacket: StateFlow<ArtPacket?> = _artPacket.asStateFlow()
+
     @Volatile
     private var device: BluetoothDevice? = null
 
@@ -78,6 +83,7 @@ object BluetoothClientManager {
         device = target
         shouldStayConnected = true
         _trackState.value = null
+        _artPacket.value = null
         _status.value = ClientStatus.CONNECTING
         connectJob = scope.launch { connectionLoop() }
     }
@@ -91,6 +97,7 @@ object BluetoothClientManager {
         socket = null
         _status.value = ClientStatus.DISCONNECTED
         _trackState.value = null
+        _artPacket.value = null
     }
 
     /** Sends a command line; safe to call from the main thread. */
@@ -168,8 +175,16 @@ object BluetoothClientManager {
                     Log.w(TAG, "Malformed packet: ${e.message}")
                     continue
                 }
-                val state = parseState(json) ?: continue
-                _trackState.value = state
+                when (json.optString("type")) {
+                    BluetoothProtocol.TYPE_STATE -> {
+                        val state = parseState(json) ?: continue
+                        _trackState.value = state
+                    }
+                    BluetoothProtocol.TYPE_ART -> {
+                        val art = parseArt(json) ?: continue
+                        _artPacket.value = art
+                    }
+                }
             }
         } finally {
             closeQuietly(reader)

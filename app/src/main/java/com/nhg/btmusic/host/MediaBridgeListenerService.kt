@@ -23,10 +23,20 @@ import android.util.Base64
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.nhg.btmusic.BuildConfig
+import com.nhg.btmusic.protocol.ArtPacket
 import com.nhg.btmusic.protocol.BluetoothProtocol
 import com.nhg.btmusic.protocol.RemoteCommand
 import com.nhg.btmusic.protocol.TrackState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.util.zip.CRC32
 
 /**
  * Bridges the phone's active media session to the Bluetooth host server.
@@ -37,8 +47,8 @@ class MediaBridgeListenerService : NotificationListenerService() {
     companion object {
         private const val TAG = "MediaBridge"
         private const val VOLUME_POLL_MS = 300L
-        private const val ART_SIZE = 512
-        private const val ART_QUALITY = 90
+        private const val ART_SIZE = 320
+        private const val ART_QUALITY = 78
         private const val PREFS_NAME = "bt_music_prefs"
         private const val KEY_WAKE_FOR_HID_VOLUME = "wake_for_hid_volume"
         private const val WAKE_LOCK_TAG = "BTMusicRemote:HidVolWake"
@@ -70,14 +80,17 @@ class MediaBridgeListenerService : NotificationListenerService() {
         }
     }
 
-    private var lastTitle: String? = null
-    private var lastArtist: String? = null
-    private var cachedArtBase64: String = ""
+    private val artScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var artEncodeJob: Job? = null
+
+    @Volatile
+    private var currentTrackKey: String = ""
+    private var latestArtPacket: ArtPacket? = null
 
     private var lastObservedVolume = -1
     private var lastObservedMax = -1
 
-    private val pushRunnable = Runnable { pushState() }
+    private val pushRunnable = Runnable { pushState(scheduleArt = false) }
 
     /**
      * Hardware volume keys are handled by the system and do not emit a media
@@ -86,13 +99,13 @@ class MediaBridgeListenerService : NotificationListenerService() {
      */
     private val volumeObserver = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
-            if (checkVolumeChanged()) pushState()
+            if (checkVolumeChanged()) pushState(scheduleArt = false)
         }
     }
 
     private val volumePollRunnable = object : Runnable {
         override fun run() {
-            if (checkVolumeChanged()) pushState()
+            if (checkVolumeChanged()) pushState(scheduleArt = false)
             handler.postDelayed(this, VOLUME_POLL_MS)
         }
     }
@@ -116,11 +129,12 @@ class MediaBridgeListenerService : NotificationListenerService() {
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
-            pushState()
+            // Text state goes out immediately; cover encoding happens asynchronously.
+            pushState(scheduleArt = true)
         }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
-            pushState()
+            pushState(scheduleArt = false)
         }
 
         override fun onSessionDestroyed() {
@@ -153,6 +167,8 @@ class MediaBridgeListenerService : NotificationListenerService() {
         unregisterScreenStateReceiver()
         stopVolumePolling()
         releaseWakeLock()
+        artEncodeJob?.cancel()
+        artScope.cancel()
         handler.removeCallbacksAndMessages(null)
         try {
             mediaSessionManager.removeOnActiveSessionsChangedListener(sessionsChangedListener)
@@ -239,10 +255,10 @@ class MediaBridgeListenerService : NotificationListenerService() {
             lock.acquire(WAKE_LOCK_TIMEOUT_MS)
             wakeLock = lock
             if (BuildConfig.DEBUG) Log.d(TAG, "Brief wake lock acquired for HID volume")
-            handler.postDelayed({ pushState() }, 250L)
+            handler.postDelayed({ pushState(scheduleArt = false) }, 250L)
             handler.postDelayed({
                 releaseWakeLock()
-                pushState()
+                pushState(scheduleArt = false)
             }, WAKE_LOCK_TIMEOUT_MS + 100L)
         } catch (e: SecurityException) {
             Log.w(TAG, "Unable to wake screen for HID volume", e)
@@ -283,18 +299,24 @@ class MediaBridgeListenerService : NotificationListenerService() {
         val chosen = list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
             ?: list.firstOrNull()
         if (chosen?.sessionToken == activeController?.sessionToken) {
-            if (chosen != null) pushState()
+            if (chosen != null) pushState(scheduleArt = true)
             return
         }
         activeController?.unregisterCallback(controllerCallback)
         activeController = chosen
         if (chosen != null) {
             chosen.registerCallback(controllerCallback, handler)
-            pushState()
+            pushState(scheduleArt = true)
         }
     }
 
-    private fun pushState() {
+    /**
+     * Sends a tiny text-only STATE packet (no bitmap work on the caller thread).
+     * When [scheduleArt] is true, the cover is encoded asynchronously on
+     * [Dispatchers.Default] and delivered as a separate ART packet; any previous
+     * encode job is cancelled so rapid skips never publish stale covers.
+     */
+    private fun pushState(scheduleArt: Boolean = false) {
         val controller = activeController
         val metadata = controller?.metadata
         val playbackState = controller?.playbackState
@@ -310,11 +332,12 @@ class MediaBridgeListenerService : NotificationListenerService() {
                 ?: md.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
         }.orEmpty()
 
+        val key = BluetoothProtocol.trackKeyOf(title, artist)
+        currentTrackKey = key
+
         val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
         val isPlaying = playbackState?.state == PlaybackState.STATE_PLAYING
         val positionMs = computePosition(playbackState, durationMs)
-
-        val artBase64 = resolveArt(metadata, title, artist)
 
         val state = TrackState(
             title = title,
@@ -324,10 +347,14 @@ class MediaBridgeListenerService : NotificationListenerService() {
             durationMs = durationMs,
             volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC),
             maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
-            artBase64 = artBase64,
-            screenOn = powerManager.isInteractive
+            artBase64 = null,
+            screenOn = powerManager.isInteractive,
+            trackKey = key,
+            hasArt = latestArtPacket?.let { it.trackKey == key && it.artBase64.isNotEmpty() } == true
         )
         BluetoothHostServer.updateState(state)
+
+        if (scheduleArt) scheduleArtEncode(metadata, key)
     }
 
     private fun computePosition(state: PlaybackState?, durationMs: Long): Long {
@@ -343,17 +370,52 @@ class MediaBridgeListenerService : NotificationListenerService() {
         return pos
     }
 
-    private fun resolveArt(metadata: MediaMetadata?, title: String, artist: String): String {
-        val sameTrack = title == lastTitle && artist == lastArtist && lastTitle != null
-        if (sameTrack && cachedArtBase64.isNotEmpty()) {
-            return cachedArtBase64
+    private fun scheduleArtEncode(metadata: MediaMetadata?, trackKey: String) {
+        artEncodeJob?.cancel()
+        artEncodeJob = artScope.launch {
+            val packet = encodeArtPacket(metadata, trackKey)
+            if (!isActive) return@launch
+            withContext(Dispatchers.Main.immediate) {
+                if (currentTrackKey == trackKey) {
+                    latestArtPacket = packet
+                    BluetoothHostServer.updateArt(packet)
+                }
+            }
         }
-        val bitmap = extractArt(metadata)
-        val encoded = encodeArt(bitmap)
-        lastTitle = title
-        lastArtist = artist
-        cachedArtBase64 = encoded
-        return encoded
+    }
+
+    /**
+     * Runs on Dispatchers.Default. Downscales to 320x320, compresses to WebP q78
+     * and hashes the compressed bytes with CRC32 so identical covers (even across
+     * repeated metadata callbacks) are deduplicated by content.
+     */
+    private fun encodeArtPacket(metadata: MediaMetadata?, trackKey: String): ArtPacket {
+        return try {
+            val bitmap = extractArt(metadata)
+            if (bitmap == null) {
+                ArtPacket(trackKey, 0L, "")
+            } else {
+                val scaled = Bitmap.createScaledBitmap(bitmap, ART_SIZE, ART_SIZE, true)
+                val out = ByteArrayOutputStream()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, ART_QUALITY, out)
+                } else {
+                    @Suppress("DEPRECATION")
+                    scaled.compress(Bitmap.CompressFormat.WEBP, ART_QUALITY, out)
+                }
+                if (scaled !== bitmap) scaled.recycle()
+                val bytes = out.toByteArray()
+                val crc = CRC32().apply { update(bytes) }
+                val hash = crc.value
+                if (BuildConfig.DEBUG) {
+                    Log.d(TAG, "Art encoded: ${bytes.size} bytes hash=$hash key=$trackKey")
+                }
+                ArtPacket(trackKey, hash, Base64.encodeToString(bytes, Base64.NO_WRAP))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to encode album art", e)
+            ArtPacket(trackKey, 0L, "")
+        }
     }
 
     private fun extractArt(metadata: MediaMetadata?): Bitmap? {
@@ -368,20 +430,6 @@ class MediaBridgeListenerService : NotificationListenerService() {
             if (bmp != null) return bmp
         }
         return null
-    }
-
-    private fun encodeArt(bitmap: Bitmap?): String {
-        if (bitmap == null) return ""
-        return try {
-            val scaled = Bitmap.createScaledBitmap(bitmap, ART_SIZE, ART_SIZE, true)
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, ART_QUALITY, out)
-            if (scaled !== bitmap) scaled.recycle()
-            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to encode album art", e)
-            ""
-        }
     }
 
     private fun schedulePush() {
@@ -427,14 +475,14 @@ class MediaBridgeListenerService : NotificationListenerService() {
             }
             BluetoothProtocol.CMD_VOL_UP -> {
                 adjustMediaVolume(AudioManager.ADJUST_RAISE, "VOL_UP")
-                pushState()
+                pushState(scheduleArt = false)
             }
             BluetoothProtocol.CMD_VOL_DOWN -> {
                 adjustMediaVolume(AudioManager.ADJUST_LOWER, "VOL_DOWN")
-                pushState()
+                pushState(scheduleArt = false)
             }
             BluetoothProtocol.CMD_WAKE_SCREEN -> wakeScreenForHidVolume()
-            BluetoothProtocol.CMD_SYNC -> pushState()
+            BluetoothProtocol.CMD_SYNC -> pushState(scheduleArt = false)
             else -> if (BuildConfig.DEBUG) Log.d(TAG, "Unknown command: ${cmd.cmd}")
         }
     }

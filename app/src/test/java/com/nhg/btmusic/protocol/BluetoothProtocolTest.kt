@@ -21,13 +21,17 @@ class BluetoothProtocolTest {
             volume = 8,
             maxVolume = 15,
             artBase64 = "/9j/4AAQSkZJRgABAQ==",
-            screenOn = false
+            screenOn = false,
+            trackKey = "Song|Artist",
+            hasArt = true
         )
         val json = original.toJson(includeArt = true)
         assertEquals("STATE", json.getString("type"))
         assertTrue(json.has("artBase64"))
         assertTrue(json.has("screenOn"))
         assertFalse(json.getBoolean("screenOn"))
+        assertEquals("Song|Artist", json.getString("trackKey"))
+        assertTrue(json.getBoolean("hasArt"))
 
         // Wire framing relies on readLine(): the serialized packet must be a single line.
         val line = json.toString()
@@ -87,6 +91,81 @@ class BluetoothProtocolTest {
         assertEquals(15, parsed.maxVolume)
         assertNull(parsed.artBase64)
         assertTrue(parsed.screenOn)
+        assertEquals("", parsed.trackKey)
+        assertFalse(parsed.hasArt)
+    }
+
+    @Test
+    fun stateWithoutImagePayloadIsLightweight() {
+        val state = TrackState(
+            title = "Hot n Cold",
+            artist = "Katy Perry",
+            isPlaying = true,
+            positionMs = 60000L,
+            durationMs = 220000L,
+            volume = 14,
+            maxVolume = 15,
+            artBase64 = "SHOULD_NOT_BE_ON_THE_WIRE",
+            screenOn = true,
+            trackKey = "Hot n Cold|Katy Perry",
+            hasArt = true
+        )
+        val json = state.toJson()
+        assertEquals("STATE", json.getString("type"))
+        assertFalse("normal STATE must not carry image bytes", json.has("artBase64"))
+        assertEquals("Hot n Cold|Katy Perry", json.getString("trackKey"))
+        assertTrue(json.getBoolean("hasArt"))
+        assertTrue("STATE should stay small (~200 bytes), was ${json.toString().length}", json.toString().length < 260)
+
+        val parsed = parseState(JSONObject(json.toString()))!!
+        assertNull(parsed.artBase64)
+        assertEquals("Hot n Cold", parsed.title)
+        assertEquals("Katy Perry", parsed.artist)
+        assertEquals("Hot n Cold|Katy Perry", parsed.trackKey)
+        assertTrue(parsed.hasArt)
+    }
+
+    @Test
+    fun artPacketRoundTrips() {
+        val art = ArtPacket(
+            trackKey = "Hot n Cold|Katy Perry",
+            artHash = 123456789L,
+            artBase64 = "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+        )
+        val json = art.toJson()
+        assertEquals("ART", json.getString("type"))
+        assertEquals(123456789L, json.getLong("artHash"))
+        assertFalse(json.toString().contains('\n'))
+        assertEquals(art, parseArt(JSONObject(json.toString())))
+    }
+
+    @Test
+    fun emptyArtPacketClearsCover() {
+        val empty = ArtPacket(trackKey = "T|A", artHash = 0L, artBase64 = "")
+        val json = empty.toJson()
+        assertEquals("ART", json.getString("type"))
+        assertTrue(json.has("artBase64"))
+        assertEquals("", json.getString("artBase64"))
+        val parsed = parseArt(JSONObject(json.toString()))
+        assertNotNull(parsed)
+        assertEquals("", parsed!!.artBase64)
+        assertEquals(0L, parsed.artHash)
+    }
+
+    @Test
+    fun parseArtRejectsNonArtPackets() {
+        assertNull(parseArt(JSONObject("""{"type":"STATE","title":"x"}""")))
+        assertNull(parseArt(JSONObject("""{"type":"CMD","cmd":"NEXT"}""")))
+    }
+
+    @Test
+    fun legacyInlineArtIsStillParsed() {
+        val legacy = JSONObject(
+            """{"type":"STATE","title":"x","artist":"y","isPlaying":true,"artBase64":"QUJD"}"""
+        )
+        val parsed = parseState(legacy)!!
+        assertEquals("QUJD", parsed.artBase64)
+        assertTrue(parsed.hasArt)
     }
 
     @Test

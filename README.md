@@ -19,7 +19,7 @@ Turn an old Android tablet into a full-screen Bluetooth media controller for you
 ## Features
 
 - **Bluetooth Classic RFCOMM + HID Consumer Control** — media metadata and transport commands travel over an RFCOMM socket; volume uses standard HID Volume Increment/Decrement reports so it works even on OEM ROMs that block third-party `AudioManager` volume calls.
-- **Rich now-playing screen** — 512×512 album art plus an animated Material Palette full-bleed glow recolors the whole controller background per track.
+- **Rich now-playing screen** — 320×320 WebP album art (delivered asynchronously in its own `ART` packet, decoded + palette-extracted off the main thread) plus an animated Material Palette full-bleed glow that recolors the whole controller background per track. Text and art are decoupled so track switches update the title instantly while the cover follows.
 - **Low-RAM kiosk UI** — plain XML layouts + ViewBinding, no Compose runtime; immersive full-screen in portrait and landscape.
 - **Tiny footprint** — ~1.5 MB R8-minified and resource-shrunk release APK (~7 MB debug).
 - **Automatic reconnect** — the controller retries every 3 s and recovers the session in ~1 s; live phone volume changes sync to the controller in ~0.3–0.4 s.
@@ -55,11 +55,13 @@ Turn an old Android tablet into a full-screen Bluetooth media controller for you
 - **Framing:** one UTF-8 JSON object per line (`\n` terminated), either a `STATE` packet (host → controller) or a `CMD` packet (controller → host).
 
 ```json
-{"type":"STATE","title":"Hot n Cold","artist":"Katy Perry","isPlaying":true,"positionMs":60000,"durationMs":220000,"volume":14,"maxVolume":15,"screenOn":true,"artBase64":"<base64 JPEG sent only on track change>"}
+{"type":"STATE","title":"Hot n Cold","artist":"Katy Perry","isPlaying":true,"positionMs":60000,"durationMs":220000,"volume":14,"maxVolume":15,"screenOn":true,"trackKey":"Hot n Cold|Katy Perry","hasArt":true}
+{"type":"ART","trackKey":"Hot n Cold|Katy Perry","artHash":123456789,"artBase64":"<base64 WebP, 320x320 q78>"}
 {"type":"CMD","cmd":"SEEK","pos":60000}
 ```
 
-- `artBase64` is omitted when the cover has not changed since the last packet (the controller keeps its current art); an empty string clears it. `screenOn` defaults to `true` when absent for backward compatibility.
+- `STATE` packets are tiny text-only snapshots and never carry image bytes (legacy hosts may still inline `artBase64`, which is parsed for backward compatibility). The host coalesces pending `STATE`s, always writes the newest `STATE` ahead of a queued `ART`, and encodes art asynchronously (CRC32 `artHash` dedupes identical covers).
+- `ART` packets carry the cover separately; `artBase64: ""` clears the cover to the placeholder icon. The controller ignores stale `ART` packets whose `trackKey` no longer matches the latest `STATE`. `screenOn` defaults to `true` when absent for backward compatibility.
 
 | Command | `pos` | Meaning |
 | --- | --- | --- |

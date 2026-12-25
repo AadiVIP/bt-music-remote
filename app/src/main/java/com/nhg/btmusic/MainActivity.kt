@@ -43,13 +43,17 @@ import com.nhg.btmusic.databinding.ActivityMainBinding
 import com.nhg.btmusic.host.BluetoothHostServer
 import com.nhg.btmusic.host.HostForegroundService
 import com.nhg.btmusic.host.HostStatus
+import com.nhg.btmusic.protocol.ArtPacket
 import com.nhg.btmusic.protocol.BluetoothProtocol
 import com.nhg.btmusic.protocol.TrackState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.zip.CRC32
 
 class MainActivity : AppCompatActivity() {
 
@@ -79,13 +83,19 @@ class MainActivity : AppCompatActivity() {
     private var isSlidingSeekBar = false
     private var tickerJob: Job? = null
 
+    // Host screen playback ticker (keeps the position readout moving between updates)
+    private var hostBasePositionMs: Long = 0L
+    private var hostBasePositionSetAt: Long = 0L
+    private var hostTickerJob: Job? = null
+
     // HID Consumer Control volume sender (tablet controller side)
     private var hidVolumeClient: BluetoothHidVolumeClient? = null
 
     // Album art gradient
     private var currentTopColor: Int = DEFAULT_TOP_COLOR
     private var gradientAnimator: ValueAnimator? = null
-    private var lastAppliedArt: String? = null
+    private var displayedArtHash: Long? = null
+    private var artJob: Job? = null
     private var currentArtBitmap: Bitmap? = null
 
     private val permissionLauncher = registerForActivityResult(
@@ -137,7 +147,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         gradientAnimator?.cancel()
+        artJob?.cancel()
         stopTicker()
+        stopHostTicker()
         releaseHidVolume()
         super.onDestroy()
     }
@@ -238,6 +250,11 @@ class MainActivity : AppCompatActivity() {
                         if (state != null) applyTrackState(state) else clearTrackState()
                     }
                 }
+                launch {
+                    BluetoothClientManager.artPacket.collect { art ->
+                        if (art != null) applyArtPacket(art)
+                    }
+                }
             }
         }
     }
@@ -250,6 +267,7 @@ class MainActivity : AppCompatActivity() {
         currentMode = null
         prefs.edit().remove(KEY_MODE).apply()
         stopTicker()
+        stopHostTicker()
         releaseHidVolume()
         if (BluetoothHostServer.status.value !is HostStatus.STOPPED) {
             HostForegroundService.stop(this)
@@ -304,11 +322,13 @@ class MainActivity : AppCompatActivity() {
         if (mode == MODE_HOST) {
             stopTicker()
             exitImmersiveFullscreen()
+            updateHostTicker()
             BluetoothClientManager.disconnect()
             binding.controllerContainer.visibility = View.GONE
             showContainer(binding.hostContainer)
             refreshHostUi()
         } else {
+            stopHostTicker()
             binding.hostContainer.visibility = View.GONE
             showContainer(binding.controllerContainer)
             if (BluetoothHostServer.status.value !is HostStatus.STOPPED) {
@@ -562,21 +582,65 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderHostTrack(state: TrackState?) {
         if (state == null || state.title.isBlank()) {
+            stopHostTicker()
+            hostBasePositionMs = 0L
+            hostBasePositionSetAt = 0L
             binding.hostTrackTitle.text = getString(R.string.host_no_track)
             binding.hostTrackArtist.text = getString(R.string.host_no_track_hint)
             binding.hostTrackMeta.text = ""
             return
         }
+        hostBasePositionMs = state.positionMs.coerceAtLeast(0L)
+        hostBasePositionSetAt = SystemClock.elapsedRealtime()
         binding.hostTrackTitle.text = state.title
         binding.hostTrackArtist.text = state.artist.ifBlank { getString(R.string.unknown_artist) }
+        renderHostTrackMeta(state, hostBasePositionMs)
+        updateHostTicker()
+    }
+
+    private fun renderHostTrackMeta(state: TrackState, positionMs: Long) {
         val metaRes = if (state.isPlaying) R.string.host_meta_playing else R.string.host_meta_paused
         binding.hostTrackMeta.text = getString(
             metaRes,
-            formatTime(state.positionMs),
+            formatTime(positionMs.coerceIn(0L, state.durationMs.coerceAtLeast(positionMs))),
             formatTime(state.durationMs),
             state.volume,
             state.maxVolume
         )
+    }
+
+    private fun updateHostTicker() {
+        val state = BluetoothHostServer.trackState.value
+        val shouldTick = currentMode == MODE_HOST &&
+            state != null &&
+            state.title.isNotBlank() &&
+            state.isPlaying &&
+            state.durationMs > 0L
+        if (shouldTick) startHostTicker() else stopHostTicker()
+    }
+
+    private fun startHostTicker() {
+        if (hostTickerJob?.isActive == true) return
+        hostTickerJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(500L)
+                tickHostPlayback()
+            }
+        }
+    }
+
+    private fun stopHostTicker() {
+        hostTickerJob?.cancel()
+        hostTickerJob = null
+    }
+
+    private fun tickHostPlayback() {
+        if (currentMode != MODE_HOST) return
+        val state = BluetoothHostServer.trackState.value ?: return
+        if (!state.isPlaying || state.durationMs <= 0L) return
+        val pos = (hostBasePositionMs + (SystemClock.elapsedRealtime() - hostBasePositionSetAt))
+            .coerceIn(0L, state.durationMs)
+        renderHostTrackMeta(state, pos)
     }
 
     // ---------------------------------------------------------------------
@@ -596,9 +660,10 @@ class MainActivity : AppCompatActivity() {
         basePositionMs = state.positionMs.coerceAtLeast(0L)
         basePositionSetAt = SystemClock.elapsedRealtime()
         if (BuildConfig.DEBUG) {
-            Log.d(TAG, "applyTrackState vol=${state.volume}/${state.maxVolume} playing=${state.isPlaying} screenOn=${state.screenOn}")
+            Log.d(TAG, "applyTrackState key=${state.trackKey} vol=${state.volume}/${state.maxVolume} playing=${state.isPlaying} screenOn=${state.screenOn}")
         }
 
+        // Text first: title, artist, play state, seek bar and volume render immediately.
         updateTrackTexts(state)
 
         val duration = state.durationMs.coerceAtLeast(0L)
@@ -607,7 +672,14 @@ class MainActivity : AppCompatActivity() {
             updateSeekSlider(state.positionMs.coerceIn(0L, duration), duration)
         }
 
-        handleAlbumArt(state)
+        // Backward compatibility with old hosts that inline artBase64 in STATE.
+        val embeddedArt = state.artBase64
+        if (embeddedArt != null) {
+            val key = state.trackKey.ifEmpty { BluetoothProtocol.trackKeyOf(state.title, state.artist) }
+            val hash = CRC32().apply { update(embeddedArt.toByteArray(Charsets.UTF_8)) }.value
+            applyArtPacket(ArtPacket(key, hash, embeddedArt))
+        }
+
         updateTicker()
     }
 
@@ -700,69 +772,113 @@ class MainActivity : AppCompatActivity() {
     // Album art + palette gradient
     // ---------------------------------------------------------------------
 
-    private fun handleAlbumArt(state: TrackState) {
-        val art = state.artBase64 ?: return // omitted/null -> keep current bitmap
-        if (art.isEmpty()) {
-            clearAlbumArt()
+    /**
+     * Handles a dedicated ART packet off the main thread: Base64 decode + bitmap
+     * decode + palette extraction all run on Dispatchers.Default, then the image
+     * (160 ms crossfade) and gradient (220 ms ValueAnimator) are applied together
+     * on the main thread in one frame.
+     */
+    private fun applyArtPacket(art: ArtPacket) {
+        val latestKey = currentTrack?.let {
+            it.trackKey.ifEmpty { BluetoothProtocol.trackKeyOf(it.title, it.artist) }
+        }
+        if (art.trackKey.isNotEmpty() && latestKey != null && art.trackKey != latestKey) {
+            if (BuildConfig.DEBUG) Log.d(TAG, "Ignoring stale ART key=${art.trackKey} current=$latestKey")
             return
         }
-        if (art == lastAppliedArt) return
-        val bitmap = try {
-            val bytes = Base64.decode(art, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to decode album art", e)
-            null
-        } ?: return
-        lastAppliedArt = art
-        currentArtBitmap = bitmap
-        showAlbumArt(bitmap)
+        if (art.artHash == displayedArtHash) return
+        artJob?.cancel()
+        artJob = null
+        if (art.artBase64.isEmpty()) {
+            // Host explicitly has no cover for this track: clear to placeholder.
+            displayedArtHash = art.artHash
+            currentArtBitmap = null
+            clearAlbumArtView()
+            return
+        }
+        artJob = lifecycleScope.launch {
+            val decoded = withContext(Dispatchers.Default) {
+                try {
+                    val bytes = Base64.decode(art.artBase64, Base64.DEFAULT)
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: return@withContext null
+                    val palette = Palette.from(bmp)
+                        .resizeBitmapArea(64 * 64)
+                        .maximumColorCount(8)
+                        .generate()
+                    val color = palette.getDarkVibrantColor(
+                        palette.getDominantColor(DEFAULT_TOP_COLOR)
+                    )
+                    Triple(bmp, color, bytes.size)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to decode album art", e)
+                    null
+                }
+            } ?: return@launch
+            if (!isActive) return@launch
+            // Drop the result if the track changed while we were decoding.
+            val latest = currentTrack?.let {
+                it.trackKey.ifEmpty { BluetoothProtocol.trackKeyOf(it.title, it.artist) }
+            }
+            if (art.trackKey.isNotEmpty() && latest != null && art.trackKey != latest) {
+                return@launch
+            }
+            val (bitmap, topColor, byteCount) = decoded
+            displayedArtHash = art.artHash
+            currentArtBitmap = bitmap
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "ART rendered key=${art.trackKey} hash=${art.artHash} bytes=$byteCount")
+            }
+            showAlbumArt(bitmap, topColor)
+        }
     }
 
-    private fun showAlbumArt(bitmap: Bitmap) {
+    private fun showAlbumArt(bitmap: Bitmap, topColor: Int) {
         val view = binding.albumArt
         view.animate().cancel()
         binding.artPlaceholder.animate().cancel()
-        binding.artPlaceholder.animate().alpha(0f).setDuration(250L).start()
+        binding.artPlaceholder.animate().alpha(0f).setDuration(160L).start()
 
         if (view.drawable != null && view.alpha > 0.5f) {
-            view.animate().alpha(0f).setDuration(125L).withEndAction {
+            view.animate().alpha(0f).setDuration(80L).withEndAction {
                 view.setImageBitmap(bitmap)
-                view.animate().alpha(1f).setDuration(250L).start()
+                view.animate().alpha(1f).setDuration(160L).start()
             }.start()
         } else {
             view.setImageBitmap(bitmap)
             view.alpha = 0f
-            view.animate().alpha(1f).setDuration(250L).start()
+            view.animate().alpha(1f).setDuration(160L).start()
         }
-
-        Palette.from(bitmap).generate { palette ->
-            if (isDestroyed || isFinishing) return@generate
-            val swatch = palette?.darkVibrantSwatch ?: palette?.dominantSwatch
-            animateGradient(swatch?.rgb ?: DEFAULT_TOP_COLOR)
-        }
+        // Same main-thread frame as the image swap.
+        animateGradient(topColor, 220L)
     }
 
     private fun clearAlbumArt() {
-        lastAppliedArt = null
+        displayedArtHash = null
         currentArtBitmap = null
+        artJob?.cancel()
+        artJob = null
+        clearAlbumArtView()
+    }
+
+    private fun clearAlbumArtView() {
         val view = binding.albumArt
         view.animate().cancel()
         view.setImageDrawable(null)
         view.alpha = 0f
         binding.artPlaceholder.animate().cancel()
-        binding.artPlaceholder.animate().alpha(0.22f).setDuration(250L).start()
-        animateGradient(DEFAULT_TOP_COLOR)
+        binding.artPlaceholder.alpha = 0.22f
+        animateGradient(DEFAULT_TOP_COLOR, 220L)
     }
 
-    private fun animateGradient(targetColor: Int) {
+    private fun animateGradient(targetColor: Int, durationMs: Long = 220L) {
         gradientAnimator?.cancel()
-        if (currentTopColor == targetColor) {
+        if (currentTopColor == targetColor || durationMs <= 0L) {
             updateGradient(targetColor)
             return
         }
         val animator = ValueAnimator.ofObject(ArgbEvaluator(), currentTopColor, targetColor)
-        animator.duration = 350L
+        animator.duration = durationMs
         animator.addUpdateListener { animation ->
             updateGradient(animation.animatedValue as Int)
         }

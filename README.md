@@ -86,6 +86,7 @@ Without `keystore.properties`, release builds fall back to debug signing so the 
 
 - **vivo phones (tested on vivo V2202, Android 15):** third-party `AudioManager` volume APIs are blocked by `com.vivo.vivoaudiopolicy` (including hidden APIs and `MediaController.adjustVolume`). The tablet's HID volume buttons work around this and were verified on the test device (stream volume 1→2→1). The RFCOMM fallback `VOL_UP`/`VOL_DOWN` commands remain available for other devices.
 - **HID support:** requires Android 9+ on the tablet and a phone that exposes the Bluetooth HID Host profile. If the phone rejects the HID connection after the tablet previously had a stale SDP cache, unpair/re-pair once.
+- **Phone asleep (vivo):** with the phone screen off, RFCOMM transport controls (play/pause, next/prev, seek) still work, but vivo drops HID volume reports until the screen is woken; volume buttons work again immediately after wake.
 - **Notification access** is mandatory for media metadata; if revoked, the host screen reports it and the controller shows "Nothing playing".
 - **Previous button** calls `MediaTransportControls.skipToPrevious()`. Some players (e.g., Musicolet) restart the current track instead of jumping to the previous track depending on playback position and player settings.
 - **Album art** is only pushed on track change; the controller caches the last art.

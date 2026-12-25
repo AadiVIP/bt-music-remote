@@ -46,6 +46,13 @@ Both are paired (`48:8A:E8:0C:AE:24 [BR/EDR] vivo V25` on tablet). Never target 
 - **Latency fix measurement:** phone logcat `MediaBridge: Volume changed to X/15` vs tablet logcat `MainActivity: applyTrackState vol=X/15`. Clocks differ: use `adb shell date +%s%3N` on both and compare (measured tab−phone offset about −1322 ms at test time). Result: keyevent command end → tablet render ≈ **283–402 ms**; `input keyevent` command itself takes ~220–260 ms.
 - `logcat -c` then app `Log.d` on phone may not show reliably for MediaBridge; `Log.i` shows. System logcat on phone is sparse (vivo filters AudioService logs).
 
+## Step F results (2026-12-25, final debug APK)
+
+- **Screen off:** phone `mWakefulness=Asleep`; tablet PLAY_PAUSE works (phone PLAYING→PAUSED, `Received command: PLAY_PAUSE`), RFCOMM stays connected. HID VOL reports are sent (`HidVolume ... sent=true released=true`) but vivo does NOT apply volume while asleep (tested VOL_DOWN 15→15 and VOL_UP 14→14); after `KEYCODE_WAKEUP` VOL_DOWN applied 15→14. After wake the phone may sit on the lock screen/NotificationShade: `wm dismiss-keyguard` + swipe up, or wait until `mCurrentFocus` is MainActivity.
+- **Auto-reconnect:** stopping/starting Host Server on phone → `Client connected: Lenovo tb8505x` **1127 ms** after Start tap, `SYNC` 421 ms later; tablet `Connected to vivo V25` and re-synced track + art. Screenshot: `test_artifacts/stepf_reconnected_track.png`.
+- **Cleanup:** playback paused from tablet, tablet `accelerometer_rotation=1` + `user_rotation=0`, crash buffer 0 entries and no FATAL/SecurityException for our package on either device.
+- Tablet coordinates are landscape-only: if tablet is rotated portrait (user_rotation=0) set `settings put system user_rotation 1` before tapping.
+
 ## Build & release
 
 - Debug APK: `app\build\outputs\apk\debug\app-debug.apk`
